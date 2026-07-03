@@ -4,6 +4,10 @@ Standalone touch-drawing page for Dune Weaver. Sketch on a circular canvas, then
 
 Zero dependencies — a single self-contained HTML file with inline CSS and JS. Works on phones, tablets, and desktops through the same backend routes the main app uses.
 
+## Install
+
+Drop the draw.html file in the static directory
+
 ## Access
 
 Served by the frontend at `/static/draw.html` — open it directly in the browser at:
@@ -48,8 +52,4 @@ Both are the same routes the React frontend uses, so the drawing joins the norma
 
 Each drawing saves as `draw-YYYY-MM-DDTHH-MM-SS.thr` in `patterns/custom_patterns/`. No dedup or overwrite handling — every tap of **Draw** creates a new file.
 
-## Related files
 
-- `static/maze.html`, `static/spirograph.html` — sibling standalone pattern generators.
-- `frontend/src/pages/DrawPage.tsx` — the React equivalent inside the main PWA.
-- `modules/core/pattern_manager.py` — parses and executes the uploaded `.thr`.
