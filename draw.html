@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Draw — Dune Weaver</title>
+<style>
+  :root {
+    --bg: hsl(0 0% 10%);
+    --fg: hsl(210 40% 98%);
+    --card: hsl(0 0% 18%);
+    --border: hsl(0 0% 32%);
+    --muted: hsl(215 20.2% 65.1%);
+    --primary: hsl(207 90% 50%);
+    --primary-fg: hsl(210 40% 98%);
+    --destructive: hsl(0 62.8% 50.6%);
+    --radius: 0.5rem;
+    --font: 'Plus Jakarta Sans', 'Noto Sans', system-ui, -apple-system, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: hsl(220 14% 98%);
+      --fg: hsl(222.2 84% 4.9%);
+      --card: hsl(0 0% 100%);
+      --border: hsl(214.3 31.8% 91.4%);
+      --muted: hsl(215.4 16.3% 46.9%);
+    }
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%; width: 100%;
+    overflow: hidden; position: fixed;
+    background: var(--bg); color: var(--fg);
+    font-family: var(--font);
+    touch-action: none;
+    -webkit-user-select: none; user-select: none;
+  }
+  .container {
+    display: flex; flex-direction: column;
+    height: 100dvh; padding: 12px; gap: 12px;
+  }
+  .header {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .header h1 { font-size: 1.25rem; font-weight: 700; }
+  .badge {
+    font-size: 0.75rem; padding: 2px 8px;
+    border-radius: 9999px; font-weight: 500;
+  }
+  .badge-ok { background: var(--primary); color: var(--primary-fg); }
+  .badge-off { background: var(--border); color: var(--muted); }
+  .canvas-wrap {
+    flex: 1; display: flex; align-items: center;
+    justify-content: center; min-height: 0;
+  }
+  canvas { touch-action: none; }
+  .buttons {
+    display: flex; gap: 12px; flex-shrink: 0;
+  }
+  .btn {
+    flex: 1; padding: 12px; border: none; border-radius: var(--radius);
+    font-size: 1rem; font-weight: 600; font-family: var(--font);
+    cursor: pointer; transition: opacity 0.15s;
+  }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn:active:not(:disabled) { opacity: 0.8; }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); }
+  .btn-destructive { background: var(--destructive); color: var(--primary-fg); }
+  .btn-secondary { background: var(--border); color: var(--fg); }
+  .toast {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    background: var(--card); color: var(--fg); border: 1px solid var(--border);
+    padding: 8px 16px; border-radius: var(--radius); font-size: 0.875rem;
+    z-index: 100; opacity: 0; transition: opacity 0.3s;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>Draw</h1>
+    <span id="status" class="badge badge-off">Ready</span>
+  </div>
+  <div class="canvas-wrap" id="canvasWrap">
+    <canvas id="canvas"></canvas>
+  </div>
+  <div class="buttons">
+    <button class="btn btn-destructive" id="btnClear">Clear</button>
+    <button class="btn btn-primary" id="btnDraw" disabled>Draw</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function() {
+  // ── Config ──
+  const STROKE_COLOR = '#3b82f6';
+  const BG_GRID = 'rgba(148,163,184,0.15)';
+  const BORDER_COL = 'rgba(148,163,184,0.3)';
+  const THROTTLE_MS = 33;
+
+  // ── State ──
+  let strokes = [];
+  let currentStroke = null;
+  let lastSendTime = 0;
+
+  // ── DOM ──
+  const canvas = document.getElementById('canvas');
+  const wrap = document.getElementById('canvasWrap');
+  const ctx = canvas.getContext('2d');
+  const btnDraw = document.getElementById('btnDraw');
+  const btnClear = document.getElementById('btnClear');
+  const statusBadge = document.getElementById('status');
+  const toastEl = document.getElementById('toast');
+
+  let cx = 0, cy = 0, radius = 0;
+
+  // ── Toast ──
+  let toastTimer = null;
+  function showToast(msg, ms) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms || 3000);
+  }
+
+  // ── Resize ──
+  function resize() {
+    const rect = wrap.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const size = Math.min(rect.width, rect.height);
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
+    canvas.style.width = size + 'px';
+    canvas.style.height = size + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cx = size / 2; cy = size / 2; radius = (size / 2) - 8;
+    redraw();
+  }
+  window.addEventListener('resize', resize);
+
+  // ── Coordinate conversion ──
+  function pixelToNorm(px, py) {
+    if (radius === 0) return { x: 0, y: 0 };
+    let x = (px - cx) / radius;
+    let y = -(py - cy) / radius;
+    const d = Math.sqrt(x * x + y * y);
+    if (d > 1) { x /= d; y /= d; }
+    return { x, y };
+  }
+  function normToPixel(x, y) {
+    return { px: cx + x * radius, py: cy - y * radius };
+  }
+
+  // ── Drawing ──
+  function drawBackground() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = BG_GRID; ctx.lineWidth = 1;
+    for (const rho of [0.25, 0.5, 0.75]) {
+      ctx.beginPath(); ctx.arc(cx, cy, radius * rho, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.strokeStyle = BORDER_COL; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = BG_GRID; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx - radius, cy); ctx.lineTo(cx + radius, cy);
+    ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy + radius); ctx.stroke();
+    ctx.fillStyle = BORDER_COL;
+    ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawStroke(stroke, color) {
+    if (stroke.points.length < 2) return;
+    ctx.strokeStyle = color; ctx.lineWidth = 2;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    const f = normToPixel(stroke.points[0].x, stroke.points[0].y);
+    ctx.moveTo(f.px, f.py);
+    for (let i = 1; i < stroke.points.length; i++) {
+      const p = normToPixel(stroke.points[i].x, stroke.points[i].y);
+      ctx.lineTo(p.px, p.py);
+    }
+    ctx.stroke();
+  }
+
+  function redraw() {
+    drawBackground();
+    for (const s of strokes) drawStroke(s, STROKE_COLOR);
+    if (currentStroke) drawStroke(currentStroke, STROKE_COLOR);
+  }
+
+  // ── Pointer events ──
+  function getPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { px: e.clientX - rect.left, py: e.clientY - rect.top };
+  }
+
+  canvas.addEventListener('pointerdown', function(e) {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    const { px, py } = getPos(e);
+    const pt = pixelToNorm(px, py);
+    currentStroke = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 8), points: [pt] };
+  });
+
+  canvas.addEventListener('pointermove', function(e) {
+    if (!currentStroke) return;
+    e.preventDefault();
+    const { px, py } = getPos(e);
+    const pt = pixelToNorm(px, py);
+    currentStroke.points.push(pt);
+    // Incremental draw
+    const pts = currentStroke.points;
+    if (pts.length >= 2) {
+      const prev = normToPixel(pts[pts.length - 2].x, pts[pts.length - 2].y);
+      const cur = normToPixel(pt.x, pt.y);
+      ctx.strokeStyle = STROKE_COLOR; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(prev.px, prev.py); ctx.lineTo(cur.px, cur.py); ctx.stroke();
+    }
+  });
+
+  canvas.addEventListener('pointerup', function(e) {
+    if (!currentStroke) return;
+    e.preventDefault();
+    strokes.push(currentStroke);
+    currentStroke = null;
+    btnDraw.disabled = strokes.length === 0;
+    redraw();
+  });
+
+  canvas.addEventListener('pointercancel', function(e) {
+    if (currentStroke) {
+      strokes.push(currentStroke);
+      currentStroke = null;
+      btnDraw.disabled = strokes.length === 0;
+      redraw();
+    }
+  });
+
+  // Prevent scrolling
+  document.addEventListener('touchmove', function(e) { e.preventDefault(); }, { passive: false });
+
+  // ── Path stitching ──
+  function dist(a, b) {
+    return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
+  }
+
+  function interpolateLine(start, end, step) {
+    step = step || 0.02;
+    const d = dist(start, end);
+    if (d < step) return [start, end];
+    const n = Math.max(Math.floor(d / step), 2);
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      pts.push({ x: start.x + t * (end.x - start.x), y: start.y + t * (end.y - start.y) });
+    }
+    return pts;
+  }
+
+  function stitchStrokes(strokeList) {
+    const valid = strokeList.filter(s => s.points && s.points.length >= 2);
+    if (valid.length === 0) return strokeList.flatMap(s => s.points || []);
+    if (valid.length === 1) return valid[0].points.slice();
+
+    const all = valid.map(s => s.points.slice());
+    const path = all[0].slice();
+    const remaining = [];
+    for (let i = 1; i < all.length; i++) remaining.push(i);
+
+    while (remaining.length > 0) {
+      const end = path[path.length - 1];
+      let bestIdx = -1, bestDist = Infinity, bestReversed = false;
+
+      for (const i of remaining) {
+        const pts = all[i];
+        const dStart = dist(end, pts[0]);
+        const dEnd = dist(end, pts[pts.length - 1]);
+        if (dStart < bestDist) { bestDist = dStart; bestIdx = i; bestReversed = false; }
+        if (dEnd < bestDist) { bestDist = dEnd; bestIdx = i; bestReversed = true; }
+      }
+
+      remaining.splice(remaining.indexOf(bestIdx), 1);
+      let nextPts = all[bestIdx];
+      if (bestReversed) nextPts = nextPts.slice().reverse();
+
+      if (bestDist > 0.001) {
+        const conn = interpolateLine(end, nextPts[0]);
+        for (let i = 1; i < conn.length; i++) path.push(conn[i]);
+      }
+      for (const p of nextPts) path.push(p);
+    }
+    return path;
+  }
+
+  // ── Cartesian to Polar ──
+  function cartesianToPolar(points) {
+    if (points.length === 0) return [];
+    const result = [];
+    // Rotate 180 degrees to match table orientation
+    let x0 = -points[0].x, y0 = -points[0].y;
+    let cumTheta = Math.atan2(y0, x0);
+    let prevRaw = cumTheta;
+    let rho = Math.min(Math.max(Math.sqrt(x0 * x0 + y0 * y0), 0.01), 1.0);
+    result.push({ theta: cumTheta, rho: rho });
+
+    for (let i = 1; i < points.length; i++) {
+      const x = -points[i].x, y = -points[i].y;
+      const raw = Math.atan2(y, x);
+      let delta = raw - prevRaw;
+      if (delta > Math.PI) delta -= 2 * Math.PI;
+      else if (delta < -Math.PI) delta += 2 * Math.PI;
+      cumTheta += delta;
+      prevRaw = raw;
+      rho = Math.min(Math.max(Math.sqrt(x * x + y * y), 0.01), 1.0);
+      result.push({ theta: cumTheta, rho: rho });
+    }
+    return result;
+  }
+
+  function generateThr(polar) {
+    return polar.map(p => p.theta.toFixed(3) + ' ' + p.rho.toFixed(3)).join('\n') + '\n';
+  }
+
+  // ── API ──
+  function getBaseUrl() {
+    // Use current origin (works through HTTPS proxy or direct)
+    return window.location.origin;
+  }
+
+  async function uploadAndPlay(thrContent, filename) {
+    const base = getBaseUrl();
+    statusBadge.textContent = 'Saving...';
+    statusBadge.className = 'badge badge-ok';
+
+    // Upload as file
+    const blob = new Blob([thrContent], { type: 'text/plain' });
+    const formData = new FormData();
+    formData.append('file', blob, filename);
+
+    try {
+      const uploadResp = await fetch(base + '/upload_theta_rho', {
+        method: 'POST', body: formData,
+      });
+      if (!uploadResp.ok) throw new Error('Upload failed: ' + uploadResp.status);
+      const uploadData = await uploadResp.json();
+
+      // Play the pattern
+      statusBadge.textContent = 'Playing...';
+      const playResp = await fetch(base + '/run_theta_rho', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          file_name: 'custom_patterns/' + filename,
+          pre_execution: 'none',
+        }),
+      });
+      if (!playResp.ok) throw new Error('Play failed: ' + playResp.status);
+
+      statusBadge.textContent = 'Playing';
+      showToast('Drawing saved and playing!');
+      // Clear canvas
+      strokes = [];
+      currentStroke = null;
+      btnDraw.disabled = true;
+      redraw();
+    } catch (e) {
+      statusBadge.textContent = 'Error';
+      statusBadge.className = 'badge badge-off';
+      showToast('Error: ' + e.message, 5000);
+      console.error(e);
+    }
+  }
+
+  // ── Buttons ──
+  btnClear.addEventListener('click', function() {
+    strokes = [];
+    currentStroke = null;
+    btnDraw.disabled = true;
+    redraw();
+  });
+
+  btnDraw.addEventListener('click', function() {
+    if (strokes.length === 0) return;
+    btnDraw.disabled = true;
+
+    const path = stitchStrokes(strokes);
+    const polar = cartesianToPolar(path);
+    const thr = generateThr(polar);
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = 'draw-' + timestamp + '.thr';
+
+    uploadAndPlay(thr, filename);
+  });
+
+  // ── Init ──
+  resize();
+  statusBadge.textContent = 'Ready';
+  statusBadge.className = 'badge badge-ok';
+})();
+</script>
+</body>
+</html>
